@@ -30,7 +30,7 @@ The sample documents describe two made-up companies, Acme Mutual Insurance and K
 5. **Answer:** a local language model (Llama 3.2 3B through Ollama) writes a short answer using only the top three passages and cites each fact.
 6. **Text to speech:** Piper speaks the answer, one sentence at a time.
 
-Before any of this, the documents are split into small sections (one per heading), turned into numbers that capture their meaning, and stored in the index. The parsed result is committed in [data/index](data/index), so you can read exactly what the search looks through.
+Before any of this, the documents are split into small sections (one per heading), turned into numbers that capture their meaning, and stored in the index. Each section starts with its document title, so a passage that never names its document can still be found. A starting index of the sample documents is committed in [data/index](data/index), so you can read exactly what the search looks through. Every rebuild writes a separate live index in `data/live_index`, which git ignores.
 
 Diagrams of every step: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -52,12 +52,12 @@ Retrieval over 30 answerable questions, 36 chunks (no LLM involved):
 
 | Retrieval | Recall@5 | MRR@10 | Median latency |
 | --- | --- | --- | --- |
-| Dense only (FAISS, bge-small) | 0.933 | 0.919 | 51 ms |
-| BM25 only | 0.967 | 0.904 | <1 ms |
-| Hybrid (dense + BM25, RRF) | 0.967 | 0.913 | 48 ms |
-| Hybrid + cross-encoder re-rank | 1.000 | 0.978 | 714 ms |
+| Dense only (FAISS, bge-small) | 0.933 | 0.944 | 28 ms |
+| BM25 only | 0.967 | 0.905 | <1 ms |
+| Hybrid (dense + BM25, RRF) | 1.000 | 0.934 | 29 ms |
+| Hybrid + cross-encoder re-rank | 1.000 | 0.975 | 1.1 s |
 
-Not-found gate on the re-ranker score (threshold 1.5): 0.914 of all 35 questions classified correctly before any LLM call (lowest answerable score -5.424, highest unanswerable score 5.306).
+Not-found gate on the re-ranker score (threshold 1.5): 0.886 of all 35 questions classified correctly before any LLM call (lowest answerable score -4.76, highest unanswerable score 5.219).
 
 ### Answers
 
@@ -110,6 +110,19 @@ When the server is ready, an Edge window opens by itself. Tap the round micropho
 
 Step-by-step guide, how to read the logs, and fixes for common problems: [SETUP_WINDOWS.md](SETUP_WINDOWS.md). Install with uv, the API, settings and the evaluation method: [docs/TECHNICAL_REFERENCE.md](docs/TECHNICAL_REFERENCE.md).
 
+## Add your own documents (Knowledge base)
+
+The web page has a **Knowledge base** panel, so you can ask questions about your own files without using the command line.
+
+1. Drag PDF, Markdown (`.md`) or text (`.txt`) files onto the panel, or choose them. Each file can be up to 10 MB, 20 files per upload, 200 uploaded documents in total (settings `api.max_document_mb`, `api.max_files_per_upload`, `api.max_uploaded_documents`).
+2. Each file is checked (type, size, a real PDF, UTF-8 text, readable text, a safe name) and saved to `data/uploads/`, which git ignores. A file that fails a check is refused with a reason, and the others are still saved.
+3. The index is then rebuilt automatically. The next question uses the new documents.
+4. The list shows each document's status: indexed, new, changed, skipped (with a reason) or removed. You can delete an uploaded document or press **Rebuild index**. The sample documents in `data/docs` cannot be deleted. Uploading a file with the same name asks you to confirm before it replaces the old one.
+
+With no admin token, uploads, deletes and rebuilds are accepted only from the computer the server runs on; any other machine, or any request through a proxy, gets 403. To change documents from another machine, set `VRA_API__ADMIN_TOKEN`; changes then need that token, and the page asks for it once per browser tab. In Docker, requests from the host reach the container from a bridge address, not loopback, so uploads in Docker need the token. The API, error codes and settings are in [docs/TECHNICAL_REFERENCE.md](docs/TECHNICAL_REFERENCE.md#knowledge-base).
+
+Limits: one rebuild, upload or delete runs at a time (a second one is told the index is busy). A rebuild takes a few seconds on a CPU with the small sample set and longer with many large documents. Scanned PDFs (pictures of pages) are not supported.
+
 ## Built with
 
 | Part | Tool | Why this one |
@@ -129,13 +142,15 @@ Step-by-step guide, how to read the logs, and fixes for common problems: [SETUP_
 | Folder | What is inside |
 | --- | --- |
 | `data/docs` | The sample documents |
-| `data/index` | The parsed documents and the search index |
+| `data/index` | Read-only starting index of the sample documents (committed); read until the first rebuild creates a live index |
+| `data/live_index` | The live index written by every rebuild (not in git, because it can hold uploaded text) |
+| `data/uploads` | Documents added from the web page (created on first upload, not in git) |
 | `ingest` | Reading and splitting documents |
 | `retrieval` | Meaning search, exact-word search, merging and re-ranking |
 | `rag` | Prompts, the language model, citations and the "not found" check |
 | `voice` | Speech to text and text to speech |
 | `api`, `web` | The server and the web page |
-| `eval` | Test questions, evaluation scripts and results |
+| `eval` | Test questions, evaluation scripts and results; `eval/added_docs` holds two test documents for the Knowledge base |
 | `tests` | Unit tests |
 | `docs` | Architecture diagrams, technical reference, data sources |
 
@@ -145,6 +160,7 @@ Step-by-step guide, how to read the logs, and fixes for common problems: [SETUP_
 - The answer checker is the same small model that writes the answers, so its scores are a rough signal.
 - One real question is wrongly declined: "How can I get coverage for sewer backup?" The right page is found, but it is mostly a list of exclusions, so it scores as a weak match.
 - It is slow on a CPU because of the local language model.
+- Uploaded documents are not covered by the 35-question set; their quality depends on how clearly they are written. Without an admin token, documents can be changed only from the computer the server runs on; set `VRA_API__ADMIN_TOKEN` to allow other machines.
 - English only. The Pinecone option is tested only with a mock, and the Docker and cloud setup is written but not yet deployed.
 
 ## License

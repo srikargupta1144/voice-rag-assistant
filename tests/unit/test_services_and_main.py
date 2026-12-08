@@ -348,16 +348,20 @@ def test_ingest_builds_index_and_reloads(svc, monkeypatch):
     """
     seen = []
 
-    def fake_build(settings):
+    def fake_build(settings, lock=None):
         """
         Function name: fake_build
-        Purpose: Record the settings and return a fixed manifest.
+        Purpose: Record the settings, publish under the given swap lock like the real
+            build_index does, and return a fixed manifest.
         Parameters:
             settings (Settings): Settings given by Services.ingest.
+            lock (AbstractContextManager | None): Swap lock given by Services.ingest.
         Returns:
             dict: The manifest.
         """
         seen.append(settings)
+        with lock:
+            assert svc._lock.locked()  # nobody can load the index while it is swapped
         return {"chunks": 12}
 
     module = types.ModuleType("ingest.build")
@@ -380,12 +384,13 @@ def test_ingest_error_keeps_the_pipeline(svc, monkeypatch):
         None: The test passes or fails through assertions.
     """
 
-    def failing_build(settings):
+    def failing_build(settings, lock=None):
         """
         Function name: failing_build
         Purpose: Raise FileNotFoundError as an empty docs folder would.
         Parameters:
             settings (Settings): Settings, ignored.
+            lock (AbstractContextManager | None): Swap lock, never entered.
         Returns:
             dict: never returns; always raises FileNotFoundError.
         """
@@ -399,6 +404,7 @@ def test_ingest_error_keeps_the_pipeline(svc, monkeypatch):
     with pytest.raises(FileNotFoundError):
         svc.ingest()
     assert svc._pipeline is pipeline
+    assert not svc.rebuild_running  # the library lock is released after a failure
 
 
 def test_status_with_pipeline_reports_chunks_and_llm(svc):

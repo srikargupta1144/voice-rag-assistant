@@ -1,0 +1,7 @@
+{
+  "recall_at_5": 1.0,
+  "mrr_at_10": 0.969,
+  "hybrid_recall_at_5": 1.0,
+  "not_found_gate_accuracy": 0.895,
+  "note": "Full mode (hybrid + re-ranker) on eval/questions_added_docs.jsonl after uploading eval/added_docs to the samples, measured 2026-12-08 with chunks that start with their document title. Before that change Recall@5 was 0.875 (misses n02 and n09: the chunk text did not name the product). Raise deliberately after an improvement."
+}

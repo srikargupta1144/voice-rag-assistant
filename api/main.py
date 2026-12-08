@@ -10,7 +10,7 @@ Flow:
             -> common.logging.configure_logging()
             -> api.services.Services(settings)              # unless injected (tests)
             -> lifespan: Services.warm_up() when api.warm_up  # models load before traffic
-            -> RequestIdMiddleware, CORS
+            -> DocumentGuardMiddleware, RequestIdMiddleware, CORS
             -> api.routes.router        # /health /ingest /ask /ask/audio /ws/voice
             -> NoCacheStaticFiles(web/) at /                # record-button page, never cached
 
@@ -28,12 +28,13 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  Page served with Cache-Control: no-store (NoCacheStaticFiles).
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  DocumentGuardMiddleware for the document and rebuild routes.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from api.middleware import RequestIdMiddleware
+from api.middleware import DocumentGuardMiddleware, RequestIdMiddleware
 from api.routes import router
 from api.services import Services
 from common.logging import configure_logging
@@ -123,6 +124,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         lifespan=lifespan,
     )
     app.state.services = svc
+    app.add_middleware(DocumentGuardMiddleware)  # innermost: runs before any body is read
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         CORSMiddleware,

@@ -7,10 +7,44 @@
     "kova_privacy_notice.txt",
     "kova_rewards_card_terms.pdf"
   ],
+  "files": {
+    "acme_claims_guide.md": {
+      "kind": "sample",
+      "sha256": "0b36bd6ba7c082a9d1e039b7af0645a679d28299a482a8b5a0d703ec12085479",
+      "bytes": 2676,
+      "chunks": 7
+    },
+    "acme_home_insurance_policy.pdf": {
+      "kind": "sample",
+      "sha256": "70b0dbacb5fa42c8edc27671dd2c947ab2e4ba61140a92a27dc6587ba445fb08",
+      "bytes": 6585,
+      "chunks": 8
+    },
+    "kova_bank_account_faq.md": {
+      "kind": "sample",
+      "sha256": "6de8fc51f2e3a1b271a3f1637b238f0acbc783f4632b6b6f40d3cf136e58df0d",
+      "bytes": 3281,
+      "chunks": 10
+    },
+    "kova_privacy_notice.txt": {
+      "kind": "sample",
+      "sha256": "0b529af5b4b07c331bc4e21656dd50ed11c84d478cd02fc684089f3448369096",
+      "bytes": 1551,
+      "chunks": 6
+    },
+    "kova_rewards_card_terms.pdf": {
+      "kind": "sample",
+      "sha256": "f227f5cb222ee2035d6c7ad62ac3d69e6dd2191272438063ee801d905ffdb453",
+      "bytes": 3859,
+      "chunks": 5
+    }
+  },
+  "skipped": [],
   "chunks": 36,
-  "max_chunk_tokens": 189,
+  "max_chunk_tokens": 201,
   "embedding_model": "BAAI/bge-small-en-v1.5",
   "dim": 384,
   "vector_store": "faiss",
-  "seconds": 43.09
+  "built_at": "2026-12-08T16:35:14+00:00",
+  "seconds": 27.93
 }

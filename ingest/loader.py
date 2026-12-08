@@ -8,12 +8,19 @@ Description:
     same way (LlamaIndex MarkdownNodeParser). PDFs and plain text have no Markdown markup,
     so short heading-like lines are promoted to "## " headings first.
 
+    A file that cannot be read (a damaged or password-protected PDF, text that is not
+    UTF-8) is skipped with a reason when the caller passes a `skipped` list, so one bad file
+    never stops the whole index from being rebuilt.
+
 Flow:
     ingest.build.build_index()
-        -> load_documents(docs_dir)
+        -> list_source_files(folder)        # supported files, sorted, hidden files ignored
+        -> load_file(path)                  # one file
             -> _load_pdf(path)      # pypdf, page text -> heading-promoted Markdown
             -> _load_text(path)     # .md as-is; .txt with heading-like lines promoted
         -> returns llama_index Document objects with metadata {source, page}
+    ingest.documents.save_upload()
+        -> load_file(temp path)             # the same reader checks an upload before it is kept
 
 Libraries used:
     logging - standard library; logs each loaded source file
@@ -25,11 +32,14 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  list_source_files and load_file for the uploads folder; bad
+                              files can be skipped with a reason; password-protected PDFs
+                              give a clear error; text files may start with a UTF-8 BOM.
 """
 
 from __future__ import annotations
@@ -47,19 +57,65 @@ SUPPORTED = {".pdf", ".md", ".markdown", ".txt"}
 _SENTENCE_END = re.compile(r"[.!?:;,]$")
 
 
-def load_documents(docs_dir: Path) -> list[Document]:
+def list_source_files(folder: Path) -> list[Path]:
+    """
+    Function name: list_source_files
+    Purpose: List the supported files under folder, including sub-folders, sorted by path.
+             Hidden files and folders (name starting with ".") are ignored, which also
+             ignores the temporary files written while an upload is checked.
+    Parameters:
+        folder (Path): folder to search; a missing folder gives an empty list
+    Returns:
+        list[Path]: the supported files in path order
+    """
+    if not folder.is_dir():
+        return []
+    return sorted(
+        p
+        for p in folder.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in SUPPORTED
+        and not any(part.startswith(".") for part in p.relative_to(folder).parts)
+    )
+
+
+def load_file(path: Path) -> list[Document]:
+    """
+    Function name: load_file
+    Purpose: Load one supported file. Raises ValueError with a short reason when the file
+             cannot be read.
+    Parameters:
+        path (Path): the PDF, Markdown or text file
+    Returns:
+        list[Document]: one Document per PDF page with text, or one for a text file
+    """
+    return _load_pdf(path) if path.suffix.lower() == ".pdf" else _load_text(path)
+
+
+def load_documents(docs_dir: Path, skipped: list[dict] | None = None) -> list[Document]:
     """
     Function name: load_documents
     Purpose: Load every supported file under docs_dir, including sub-folders. Files are
              sorted by path so that ingestion is deterministic.
     Parameters:
         docs_dir (Path): folder that holds the source documents
+        skipped (list[dict] | None): when given, a file that cannot be read is skipped and
+                                     {"source", "reason"} is added to this list; when None
+                                     the error is raised
     Returns:
         list[Document]: one Document per PDF page with text, and one per Markdown or text file
     """
     docs: list[Document] = []
-    for path in sorted(p for p in docs_dir.rglob("*") if p.suffix.lower() in SUPPORTED):
-        loaded = _load_pdf(path) if path.suffix.lower() == ".pdf" else _load_text(path)
+    for path in list_source_files(docs_dir):
+        try:
+            loaded = load_file(path)
+        except Exception as e:
+            if skipped is None:
+                raise
+            reason = str(e) or type(e).__name__
+            log.warning("skipped source=%s reason=%s", path.name, reason)
+            skipped.append({"source": path.name, "reason": reason})
+            continue
         log.info("loaded source=%s documents=%d", path.name, len(loaded))
         docs.extend(loaded)
     return docs
@@ -75,9 +131,24 @@ def _load_pdf(path: Path) -> list[Document]:
     Returns:
         list[Document]: page documents with metadata {source: file name, page: page number}
     """
+    try:
+        reader = PdfReader(str(path))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise ValueError("the PDF is password protected")
+        pages = list(reader.pages)
+    except ValueError as e:
+        if "password" in str(e):
+            raise
+        raise ValueError(f"the PDF could not be read ({e})") from e
+    except Exception as e:  # pypdf raises several error types for damaged files
+        raise ValueError(f"the PDF could not be read ({type(e).__name__})") from e
     out = []
-    for i, page in enumerate(PdfReader(str(path)).pages, start=1):
-        text = (page.extract_text() or "").strip()
+    for i, page in enumerate(pages, start=1):
+        try:
+            text = (page.extract_text() or "").strip()
+        except Exception as e:  # one damaged page must not lose the rest of the file
+            log.warning("unreadable page source=%s page=%d error=%s", path.name, i, e)
+            text = ""
         if text:
             out.append(
                 Document(
@@ -92,13 +163,17 @@ def _load_text(path: Path) -> list[Document]:
     """
     Function name: _load_text
     Purpose: Load a Markdown or text file as one Document. Markdown is used as it is; plain
-             text (.txt) has its heading-like lines promoted to Markdown headings.
+             text (.txt) has its heading-like lines promoted to Markdown headings. A UTF-8
+             byte order mark is removed. Raises ValueError when the file is not UTF-8.
     Parameters:
         path (Path): Markdown or text file to read (UTF-8)
     Returns:
         list[Document]: a single document with metadata {source: file name, page: None}
     """
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise ValueError("the file is not UTF-8 text; save it as UTF-8 and try again") from e
     if path.suffix.lower() == ".txt":
         text = promote_headings(text)
     return [Document(text=text, metadata={"source": path.name, "page": None})]

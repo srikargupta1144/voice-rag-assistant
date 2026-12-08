@@ -15,6 +15,7 @@ Description:
 Flow:
     ingest.build.build_index()
         -> build_vector_store(settings, dim) -> store.add(chunks, vectors) -> store.save(dir)
+        -> store.delete(ids of chunks that no longer exist)   # Pinecone keeps old vectors
     retrieval.retriever.load_retriever()
         -> build_vector_store(settings, dim) -> store.load(dir) -> store.search(vector, k)
 
@@ -32,11 +33,14 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  delete(ids): Pinecone removes vectors of deleted or shortened
+                              documents after a rebuild; FAISS is rebuilt whole, so it has
+                              nothing to delete.
 """
 
 from __future__ import annotations
@@ -97,6 +101,18 @@ class VectorStore(Protocol):
             None
         Returns:
             int: number of stored vectors
+        """
+        ...
+
+    def delete(self, ids: list[str]) -> None:
+        """
+        Function name: VectorStore.delete
+        Purpose: Remove the vectors with these chunk ids, if the store keeps vectors between
+                 builds.
+        Parameters:
+            ids (list[str]): chunk ids to remove
+        Returns:
+            None
         """
         ...
 
@@ -208,6 +224,17 @@ class FaissStore:
         """
         self._chunks = list(chunks)
 
+    def delete(self, ids: list[str]) -> None:
+        """
+        Function name: FaissStore.delete
+        Purpose: Do nothing: the FAISS index is built from scratch on every ingest, so it
+                 never holds vectors of deleted chunks.
+        Parameters:
+            ids (list[str]): chunk ids (not used)
+        Returns:
+            None
+        """
+
     def save(self, directory: Path) -> None:
         """
         Function name: FaissStore.save
@@ -245,6 +272,7 @@ class PineconeStore:
 
     name = "pinecone"
     UPSERT_BATCH = 100
+    DELETE_BATCH = 1000  # the most ids Pinecone accepts in one delete call
 
     def __init__(
         self,
@@ -364,6 +392,23 @@ class PineconeStore:
         namespaces = _get(stats, "namespaces") or {}
         ns = namespaces.get(self.namespace) if isinstance(namespaces, dict) else None
         return int(_get(ns, "vector_count") or 0) if ns is not None else 0
+
+    def delete(self, ids: list[str]) -> None:
+        """
+        Function name: PineconeStore.delete
+        Purpose: Delete vectors by chunk id, in batches of DELETE_BATCH. Upserts overwrite
+                 chunks that still exist, but a deleted document (or a document that now
+                 has fewer chunks) would otherwise keep answering from Pinecone.
+        Parameters:
+            ids (list[str]): chunk ids to remove
+        Returns:
+            None
+        """
+        ids = list(ids)
+        for i in range(0, len(ids), self.DELETE_BATCH):
+            self._index.delete(ids=ids[i : i + self.DELETE_BATCH], namespace=self.namespace)
+        if ids:
+            log.info("pinecone deleted stale vectors=%d", len(ids))
 
     def save(self, directory: Path) -> None:
         """

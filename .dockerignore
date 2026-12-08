@@ -7,6 +7,9 @@ __pycache__
 models
 data/index
 data/demo
+data/uploads
+data/live_index
+data/.live_index-*
 tests
 eval/results
 .env

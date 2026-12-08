@@ -27,11 +27,16 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  Uploads folder and document upload limits for the web page's
+                              Knowledge base panel; optional admin token for changes.
+    2026-12-08  Srikar Gupta  Live index moved to data/live_index (not in git); the committed
+                              data/index is a read-only starting index (seed_index_dir) used
+                              until the first rebuild; active_index_dir() picks the one to read.
 """
 
 from __future__ import annotations
@@ -59,9 +64,35 @@ class PathSettings(BaseModel):
     Purpose: Filesystem locations; relative paths resolve against the repository root.
     """
 
-    docs_dir: Path = Path("data/docs")
-    index_dir: Path = Path("data/index")
+    docs_dir: Path = Path("data/docs")  # sample documents shipped with the project
+    uploads_dir: Path = Path("data/uploads")  # documents added from the web page (not in git)
+    # The live index: every rebuild (CLI, web page, Docker build) writes here; not in git,
+    # because after an upload it holds the text of documents added on this machine.
+    index_dir: Path = Path("data/live_index")
+    # Read-only starting index committed with the project (samples only). It is searched
+    # until the first rebuild writes a live index; None turns it off.
+    seed_index_dir: Path | None = Path("data/index")
     models_dir: Path = Path("models")
+
+    def active_index_dir(self) -> Path:
+        """
+        Function name: PathSettings.active_index_dir
+        Purpose: Return the index folder to read: the live index once a build has written
+                 one, otherwise the committed starting index, otherwise the (empty) live
+                 folder so the caller reports "no index".
+        Parameters:
+            None
+        Returns:
+            Path: absolute path of the folder holding chunks.jsonl to search
+        """
+        live = self.resolve(self.index_dir)
+        if (live / "chunks.jsonl").exists():
+            return live
+        if self.seed_index_dir is not None:
+            seed = self.resolve(self.seed_index_dir)
+            if (seed / "chunks.jsonl").exists():
+                return seed
+        return live
 
     def resolve(self, p: Path) -> Path:
         """
@@ -236,8 +267,15 @@ class ApiSettings(BaseModel):
 
     request_timeout_s: float = 120.0
     warm_up: bool = True  # load models at startup so the first question is not a cold start
-    max_upload_mb: int = 10
+    max_upload_mb: int = 10  # one recorded question (audio)
     cors_origins: list[str] = ["*"]
+    # Knowledge base uploads (POST /documents).
+    max_document_mb: int = 10  # largest single document
+    max_files_per_upload: int = 20  # files in one upload request
+    max_uploaded_documents: int = 200  # files kept in the uploads folder
+    # When set, uploading, deleting and rebuilding need the header X-Admin-Token with this
+    # value. Leave it empty on a laptop; set it (VRA_API__ADMIN_TOKEN) on any shared server.
+    admin_token: SecretStr | None = None
 
 
 class Settings(BaseSettings):

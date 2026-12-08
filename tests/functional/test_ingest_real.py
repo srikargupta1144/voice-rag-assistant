@@ -64,7 +64,12 @@ def built_index(tmp_path_factory, real_retriever):
     root = tmp_path_factory.mktemp("ingest")
     shutil.copytree(DOCS_DIR, root / "docs")
     settings = make_settings(
-        paths={"docs_dir": str(root / "docs"), "index_dir": str(root / "index")}
+        paths={
+            "docs_dir": str(root / "docs"),
+            "uploads_dir": str(root / "uploads"),
+            "index_dir": str(root / "index"),
+            "seed_index_dir": None,
+        }
     )
     manifest = build_index(settings, encoder=real_retriever.encoder)
     return settings, manifest

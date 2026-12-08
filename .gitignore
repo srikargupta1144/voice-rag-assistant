@@ -15,10 +15,16 @@ build/
 .env
 
 # Models and generated audio (downloaded or rebuilt by scripts; keeps git small).
-# data/index/ IS committed: the parsed chunks (chunks.jsonl), the FAISS index and the
-# manifest are about 85 KB, and let a reader see exactly what retrieval searches.
+# data/index/ IS committed: the starting index of the sample documents (chunks.jsonl, the
+# FAISS index and the manifest, about 85 KB), so a reader can see exactly what retrieval
+# searches. Every rebuild writes data/live_index/ instead, which can hold the text of
+# uploaded documents and so never goes to git.
 models/
 data/demo/
+# Documents added from the web page stay on this machine.
+data/uploads/
+data/live_index/
+data/.live_index-*/
 *.wav
 
 # Local run logs

@@ -12,9 +12,22 @@ All sample documents in this repository were written for this project. They desc
 
 The golden question set in `eval/questions.jsonl` (30 answerable and 5 unanswerable questions) was written against these documents, with each answerable question labelled by source file, page (for PDFs) and a key phrase from the passage that answers it.
 
+## Test documents for the Knowledge base
+
+Two more documents are used only to test adding and deleting documents from the web page. They are synthetic and were written for this project, like the sample documents, and describe the same two fictional companies. They are kept in `eval/added_docs/`, not in `data/docs`, so they are not part of the committed index; the functional test uploads them to a temporary copy.
+
+| File in `eval/added_docs` | Format | Content | Origin |
+| --- | --- | --- | --- |
+| `kova_travel_cover.md` | Markdown | Fictional single-trip travel insurance from Kova: who can buy it, price, trip cancellation, medical cover abroad, baggage, flight delays, exclusions, claims | Written for this project |
+| `acme_bicycle_insurance.pdf` | PDF, 6 pages | Fictional bicycle and electric bicycle policy from Acme Mutual: eligible bicycles, theft, accidental damage, excess and premium, cyclist liability, claims | Written for this project; rendered from `eval/added_docs/pdf_sources/acme_bicycle_insurance.md` |
+
+The second golden set, `eval/questions_added_docs.jsonl` (16 answerable and 3 not answerable questions), was written against these two documents and labelled in the same way as the main set. Its baseline is in `eval/baseline_added_docs.json`.
+
+Documents that a user uploads through the Knowledge base are saved in `data/uploads/`, which is not in git. They are the user's own files and are not part of this repository's data.
+
 ## License
 
-The sample documents and the question set are released under the same MIT license as the code, so they can be reused freely.
+The sample documents, the added test documents and the question sets are released under the same MIT license as the code, so they can be reused freely.
 
 ## Models (downloaded, not committed)
 

@@ -4,7 +4,9 @@
 log_level: INFO
 paths:
   docs_dir: data/docs
-  index_dir: data/index
+  uploads_dir: data/uploads
+  index_dir: data/live_index       # live index, rebuilt on this machine (not in git)
+  seed_index_dir: data/index       # committed starting index, read until the first rebuild
   models_dir: models
 chunking:
   chunk_tokens: 500
@@ -50,3 +52,6 @@ api:
   request_timeout_s: 120
   warm_up: true
   max_upload_mb: 10
+  max_document_mb: 10
+  max_files_per_upload: 20
+  max_uploaded_documents: 200

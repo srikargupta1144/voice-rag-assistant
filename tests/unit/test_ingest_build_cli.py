@@ -90,8 +90,15 @@ def test_build_index_manifest_fields(settings, docs, encoder):
         "embedding_model",
         "dim",
         "vector_store",
+        "files",
+        "skipped",
+        "built_at",
         "seconds",
     }
+    assert m["skipped"] == []
+    assert set(m["files"]) == {"faq.md", "notes.txt"}
+    assert m["files"]["faq.md"]["kind"] == "sample"
+    assert sum(f["chunks"] for f in m["files"].values()) == m["chunks"]
 
 
 def test_build_index_writes_chunks_manifest_and_faiss_files(settings, docs, encoder):

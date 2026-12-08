@@ -35,11 +35,13 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  load_retriever reads the live index, or the committed starting
+                              index before the first rebuild.
 """
 
 from __future__ import annotations
@@ -266,7 +268,7 @@ def load_retriever(
     from retrieval.rerank import get_reranker
     from retrieval.vectorstore import FaissStore, build_vector_store
 
-    index_dir = settings.paths.resolve(settings.paths.index_dir)
+    index_dir = settings.paths.active_index_dir()  # live index, else the committed one
     chunks = read_chunks(index_dir)
     encoder = encoder or get_encoder(settings)
     store = build_vector_store(settings, encoder.dim)

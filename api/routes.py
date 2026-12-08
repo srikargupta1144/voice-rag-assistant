@@ -2,7 +2,8 @@
 File: api/routes.py
 
 Description:
-    HTTP and WebSocket routes: /health, /client-log, /ingest, /ask, /ask/audio, /ws/voice.
+    HTTP and WebSocket routes: /health, /client-log, /documents, /ingest, /ask, /ask/audio,
+    /ws/voice.
 
     All heavy work runs in the thread pool under asyncio timeouts (api.request_timeout_s);
     every response carries per-stage timings (stt, rewrite, retrieval, llm_first_token, llm,
@@ -10,7 +11,12 @@ Description:
 
 Flow:
     GET  /health     -> Services.status()
+    GET  /documents         -> Services.documents()          (list with index status)
+    POST /documents         -> Services.upload_documents()   (check and save; no rebuild)
+    DELETE /documents/{name}-> Services.delete_document()    (uploaded files only)
     POST /ingest     -> Services.ingest() -> ingest.build.build_index() + retriever reload
+                     (uploads, deletes and rebuilds need X-Admin-Token when
+                      api.admin_token is set)
     POST /ask        -> AnswerPipeline.answer(question)                       (text in, JSON out)
     POST /ask/audio  -> stt.transcribe(upload) -> AnswerPipeline.answer(transcript)
                      -> rag.sentences.split_sentences(spoken) -> tts.synthesize() per sentence
@@ -23,6 +29,7 @@ Flow:
 Libraries used:
     asyncio - standard library; timeouts, the event loop and the sentence event queue
     base64 - standard library; encodes the answer WAV for the JSON response
+    hmac - standard library; constant-time comparison of the admin token
     json - standard library; parses text WebSocket messages
     logging - standard library; module logger for transcripts and results
     threading - standard library; worker thread that streams the LLM answer
@@ -32,6 +39,7 @@ Libraries used:
     api.middleware - project; new_request_id for WebSocket turns
     api.schemas - project; request and response models
     api.services - project; Services type (type checking only)
+    ingest.documents - project; DocumentError for document requests that cannot be done
     common.logging - project; request_id_var so log lines carry the request id
     common.timing - project; StageTimer for per-stage timings
     rag.llm - project; LLMError raised when the LLM is unavailable
@@ -42,32 +50,46 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  POST /client-log for page events; transcripts logged; WebSocket
                               result keeps passages.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  GET, POST and DELETE /documents for the Knowledge base panel;
+                              optional admin token on changes; a second rebuild while one
+                              runs answers 409.
+    2026-12-08  Srikar Gupta  The WebSocket route loads the pipeline in a worker thread.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import logging
 import threading
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile, WebSocket
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from api.middleware import new_request_id
-from api.schemas import AskRequest, AskResponse, AudioAskResponse, IngestResponse
+from api.schemas import (
+    AskRequest,
+    AskResponse,
+    AudioAskResponse,
+    DeleteResponse,
+    DocumentsResponse,
+    IngestResponse,
+    UploadResponse,
+)
 from common.logging import request_id_var
 from common.timing import StageTimer
+from ingest.documents import DocumentError
 from rag.llm import LLMError
 from rag.sentences import split_sentences
 from voice.audio import concat_wav, wav_duration_s
@@ -96,7 +118,8 @@ async def _in_thread(fn, timeout_s: float):
     """
     Function name: _in_thread
     Purpose: Run a blocking function in the thread pool with a timeout and map failures to
-             HTTP errors: timeout to 504, LLMError to 503 and FileNotFoundError to 409.
+             HTTP errors: timeout to 504, LLMError to 503, FileNotFoundError to 409 and
+             DocumentError to its own status.
     Parameters:
         fn (Callable): Function with no arguments to run in the thread pool.
         timeout_s (float): Time limit in seconds.
@@ -112,6 +135,27 @@ async def _in_thread(fn, timeout_s: float):
         raise HTTPException(503, f"LLM unavailable: {e}") from e
     except FileNotFoundError as e:
         raise HTTPException(409, str(e)) from e
+    except DocumentError as e:
+        raise HTTPException(e.status, e.message) from e
+
+
+def _require_admin(request: Request) -> None:
+    """
+    Function name: _require_admin
+    Purpose: When api.admin_token is set, refuse the request with 401 unless the header
+             X-Admin-Token carries the same value. With no token set (a laptop), every
+             request is allowed.
+    Parameters:
+        request (Request): The current HTTP request.
+    Returns:
+        None
+    """
+    token = _services(request).settings.api.admin_token
+    if token is None or not token.get_secret_value():
+        return
+    given = request.headers.get("x-admin-token", "")
+    if not hmac.compare_digest(given.encode("utf-8"), token.get_secret_value().encode("utf-8")):
+        raise HTTPException(401, "admin token required")
 
 
 def _response_fields(rid: str, result: AnswerResult, timer: StageTimer) -> dict[str, Any]:
@@ -189,17 +233,87 @@ async def client_log(request: Request) -> None:
     log.info("client_event %s", body.replace("\n", " "))
 
 
+@router.get("/documents", response_model=DocumentsResponse)
+async def documents(request: Request) -> DocumentsResponse:
+    """
+    Function name: documents
+    Purpose: List the sample and uploaded documents with their index status, a summary of
+             the live index and the upload limits.
+    Parameters:
+        request (Request): The current HTTP request.
+    Returns:
+        DocumentsResponse: The document list.
+    """
+    svc = _services(request)
+    return DocumentsResponse(**await _in_thread(svc.documents, svc.settings.api.request_timeout_s))
+
+
+@router.post("/documents", response_model=UploadResponse)
+async def upload_documents(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    replace: bool = Form(False),
+) -> UploadResponse:
+    """
+    Function name: upload_documents
+    Purpose: Check and save uploaded PDF, Markdown or text files in the uploads folder.
+             Each file gets its own result, so one bad file does not stop the others. Each
+             file is read with a cap of max_document_mb plus one byte, so a huge upload is
+             never held in memory whole. The index is rebuilt separately (POST /ingest).
+    Parameters:
+        request (Request): The current HTTP request.
+        files (list[UploadFile]): The uploaded files (form field "files", repeated).
+        replace (bool): Form field; true replaces uploaded files with the same name.
+    Returns:
+        UploadResponse: The request id and one result per file.
+    """
+    _require_admin(request)
+    svc = _services(request)
+    api = svc.settings.api
+    if len(files) > api.max_files_per_upload:
+        raise HTTPException(400, f"Upload at most {api.max_files_per_upload} files at a time.")
+    cap = api.max_document_mb * 1024 * 1024
+    received: list[tuple[str, bytes]] = []
+    for f in files:
+        received.append((f.filename or "", await f.read(cap + 1)))
+        await f.close()
+    results = await _in_thread(
+        lambda: svc.upload_documents(received, replace), api.request_timeout_s
+    )
+    return UploadResponse(request_id=request.state.request_id, results=results)
+
+
+@router.delete("/documents/{name}", response_model=DeleteResponse)
+async def delete_document(name: str, request: Request) -> DeleteResponse:
+    """
+    Function name: delete_document
+    Purpose: Delete one uploaded document. Sample documents cannot be deleted (403). The
+             index keeps the document until it is rebuilt (POST /ingest).
+    Parameters:
+        name (str): The file name as GET /documents lists it.
+        request (Request): The current HTTP request.
+    Returns:
+        DeleteResponse: The request id and the deleted file name.
+    """
+    _require_admin(request)
+    svc = _services(request)
+    await _in_thread(lambda: svc.delete_document(name), svc.settings.api.request_timeout_s)
+    return DeleteResponse(request_id=request.state.request_id, deleted=name)
+
+
 @router.post("/ingest", response_model=IngestResponse)
 async def ingest(request: Request) -> IngestResponse:
     """
     Function name: ingest
-    Purpose: Re-index data/docs and reload the retriever. The time limit is five times the
-             normal request timeout.
+    Purpose: Re-index the sample and uploaded documents and reload the retriever. The time
+             limit is five times the normal request timeout. A second rebuild while one is
+             running answers 409.
     Parameters:
         request (Request): The current HTTP request.
     Returns:
         IngestResponse: The request id and the index build manifest.
     """
+    _require_admin(request)
     svc = _services(request)
     manifest = await _in_thread(svc.ingest, svc.settings.api.request_timeout_s * 5)
     return IngestResponse(request_id=request.state.request_id, manifest=manifest)
@@ -361,7 +475,9 @@ async def _voice_turn(ws: WebSocket, svc: Services, message: dict, rid: str) -> 
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
-    pipeline = svc.pipeline()
+    # After a rebuild the pipeline is loaded again; do that in a worker thread so the event
+    # loop (every other request and socket) is never blocked while the index loads.
+    pipeline = await run_in_threadpool(svc.pipeline)
 
     def produce() -> None:
         """

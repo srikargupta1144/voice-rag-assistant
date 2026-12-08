@@ -15,11 +15,13 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  Chunks start with "Title > Section"; tests for the title
+                              fallback and the token budget.
 """
 
 import pytest
@@ -47,7 +49,8 @@ def test_splits_at_every_heading_and_keeps_heading_text():
     """
     Function name: test_splits_at_every_heading_and_keeps_heading_text
     Purpose: Check that Markdown is split at every heading, that each chunk records its
-        section and starts with the heading text, and that the # markers are removed.
+        section and starts with "Title > Section" (only the title for the title's own
+        section), and that the # markers are removed.
     Parameters:
         None
     Returns:
@@ -56,7 +59,8 @@ def test_splits_at_every_heading_and_keeps_heading_text():
     md = "# Title\n\nIntro text.\n\n## Fees\n\nThe fee is 8 dollars.\n\n## Wires\n\nWires cost 45."
     chunks = chunk_documents([_doc(md)])
     assert [c.section for c in chunks] == ["Title", "Fees", "Wires"]
-    assert chunks[1].text.startswith("Fees\n") and "8 dollars" in chunks[1].text
+    assert chunks[0].text.startswith("Title\nIntro")
+    assert chunks[1].text.startswith("Title > Fees\n") and "8 dollars" in chunks[1].text
     assert all("#" not in c.text for c in chunks)
 
 
@@ -182,3 +186,39 @@ def test_load_documents_md_txt_pdf(tmp_path):
     meta = [(d.metadata["source"], d.metadata["page"]) for d in docs]
     assert meta == [("a.md", None), ("b.txt", None), ("c.pdf", 1), ("c.pdf", 2)]
     assert "## HEADING ONE" in docs[1].text
+
+
+def test_title_falls_back_to_the_file_name():
+    """
+    Function name: test_title_falls_back_to_the_file_name
+    Purpose: A document with no heading gets its file name (no extension, no underscores)
+        as the first line of every chunk, and every page of one file uses the title found
+        on its first page.
+    Parameters:
+        None
+    Returns:
+        None: The test passes or fails through assertions.
+    """
+    plain = Document(text="Coffee costs 3 dollars.", metadata={"source": "cafe_menu.txt"})
+    assert chunk_documents([plain])[0].text == "cafe menu\nCoffee costs 3 dollars."
+    pages = [
+        Document(text="# Bike Cover\n\nIntro.", metadata={"source": "b.pdf", "page": 1}),
+        Document(text="The excess is 75 dollars.", metadata={"source": "b.pdf", "page": 2}),
+    ]
+    assert chunk_documents(pages)[1].text == "Bike Cover\nThe excess is 75 dollars."
+
+
+def test_title_counts_toward_the_token_budget():
+    """
+    Function name: test_title_counts_toward_the_token_budget
+    Purpose: A long section is split so that every chunk, title line included, stays
+        within chunk_tokens.
+    Parameters:
+        None
+    Returns:
+        None: The test passes or fails through assertions.
+    """
+    md = "# A Rather Long Document Title For Testing\n\n## Section\n\n" + "Alpha beta gamma. " * 40
+    chunks = chunk_documents([_doc(md)], chunk_tokens=40, overlap_tokens=4)
+    assert len(chunks) > 1
+    assert max(count_tokens(c.text) for c in chunks) <= 40

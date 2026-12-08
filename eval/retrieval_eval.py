@@ -9,7 +9,8 @@ Description:
 
 Flow:
     uv run python -m eval.retrieval_eval [--modes dense,bm25,hybrid,full]
-        -> eval.dataset.load_questions()
+                                         [--questions a.jsonl,b.jsonl]
+        -> eval.dataset.load_questions(path) for each golden file (default questions.jsonl)
         -> retrieval.retriever.load_retriever(settings)          # on-disk index from `vra ingest`
         -> per mode, per answerable question:
                HybridRetriever.retrieve(question, mode, top_k=10)
@@ -34,13 +35,16 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
     2026-11-26  Srikar Gupta  No crash when a question returns no hits or the golden set has
                               no answerable question.
+    2026-12-08  Srikar Gupta  --questions takes one or more golden files (for example the
+                              added-documents set); evaluate() accepts questions, settings
+                              and a retriever so tests can run it on their own index.
 """
 
 from __future__ import annotations
@@ -50,10 +54,11 @@ import json
 import logging
 import os
 import time
+from pathlib import Path
 
 from common.logging import configure_logging
 from configs import get_settings
-from eval.dataset import RESULTS, is_relevant, load_questions
+from eval.dataset import RESULTS, Question, is_relevant, load_questions
 from eval.metrics import mean, recall_at_k, reciprocal_rank
 from retrieval.retriever import MODES, load_retriever
 
@@ -61,7 +66,13 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 log = logging.getLogger(__name__)
 
 
-def evaluate(modes: list[str], depth: int = 10) -> dict:
+def evaluate(
+    modes: list[str],
+    depth: int = 10,
+    questions: list[Question] | None = None,
+    settings=None,
+    retriever=None,
+) -> dict:
     """
     Function name: evaluate
     Purpose: Run every retrieval mode over the answerable golden questions and build the
@@ -72,13 +83,16 @@ def evaluate(modes: list[str], depth: int = 10) -> dict:
     Parameters:
         modes (list[str]): Retrieval modes to evaluate, for example dense, bm25, hybrid, full.
         depth (int): Number of hits retrieved per question for the rank metrics.
+        questions (list[Question] | None): Golden questions; None reads eval/questions.jsonl.
+        settings (Settings | None): Settings; None uses the process settings.
+        retriever (HybridRetriever | None): Retriever; None loads the on-disk index.
     Returns:
         dict: The results document written to eval/results/retrieval.json.
     """
-    settings = get_settings()
-    questions = load_questions()
+    settings = settings or get_settings()
+    questions = load_questions() if questions is None else questions
     answerable = [q for q in questions if q.answerable]
-    retriever = load_retriever(settings)
+    retriever = retriever or load_retriever(settings)
     threshold = settings.retrieval.not_found_threshold
     out: dict = {
         "questions": len(questions),
@@ -169,9 +183,18 @@ def main() -> None:
     )
     parser.add_argument("--modes", default=",".join(MODES))
     parser.add_argument("--out", default=str(RESULTS / "retrieval.json"))
+    parser.add_argument(
+        "--questions",
+        default="",
+        help="comma-separated golden JSONL files (default: eval/questions.jsonl)",
+    )
     args = parser.parse_args()
     configure_logging(get_settings().log_level)
-    result = evaluate([m.strip() for m in args.modes.split(",") if m.strip()])
+    questions: list[Question] | None = None  # None: evaluate() reads the default set
+    paths = [p.strip() for p in args.questions.split(",") if p.strip()]
+    if paths:
+        questions = [q for path in paths for q in load_questions(Path(path))]
+    result = evaluate([m.strip() for m in args.modes.split(",") if m.strip()], questions=questions)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)

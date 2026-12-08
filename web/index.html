@@ -17,6 +17,13 @@
       -> mode "stream": WebSocket /ws/voice, play each sentence WAV as it arrives
       -> mode "single": POST /ask/audio, play the one reply WAV
     Text box or sample chips -> WebSocket /ws/voice (always spoken)
+    Knowledge base panel:
+      load -> GET /documents -> table with each file's index status
+      drop or choose files -> browser checks -> POST /documents (per-file results)
+        -> "already uploaded" -> confirm -> POST /documents with replace=true
+        -> at least one saved -> POST /ingest (rebuild) -> GET /documents
+      Delete -> confirm -> DELETE /documents/{name} -> POST /ingest
+      Rebuild index button -> POST /ingest; a 504 or busy answer -> poll GET /documents
 
   Libraries used:
     None. Plain HTML, CSS and browser APIs (Web Audio, WebSocket, fetch).
@@ -24,7 +31,7 @@
   Created by: Srikar Gupta
   Created date: 2026-11-18
   Updated by: Srikar Gupta
-  Updated date: 2026-11-26
+  Updated date: 2026-12-08
 
   Change log:
     2026-11-26  Srikar Gupta  Typed questions always go through the WebSocket.
@@ -41,6 +48,16 @@
                               and a microphone picker (a wrong input device gives
                               silent recordings).
     2026-11-26  Srikar Gupta  Function comments for every function in the standard format.
+    2026-12-08  Srikar Gupta  Knowledge base panel: upload PDF, Markdown and text files by
+                              drag and drop or file picker, see each file's index status,
+                              delete uploaded files and rebuild the index; optional admin
+                              token for shared servers.
+    2026-12-08  Srikar Gupta  Playback no longer locks the page when the browser blocks or
+                              pauses audio: it resumes the audio and stops waiting shortly
+                              after each clip should have ended.
+    2026-12-08  Srikar Gupta  Elements with the hidden attribute stay hidden even when their
+                              class sets a display value (progress spinner, token form);
+                              the header link uses the accent colour.
 -->
 <html lang="en">
 <head>
@@ -160,10 +177,67 @@
   .passage .meta { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: .78rem; color: var(--muted); margin-bottom: 6px; }
   .passage .meta b { color: var(--ink); font-weight: 600; }
   .passage p { margin: 0; font-size: .88rem; white-space: pre-wrap; }
+  /* Knowledge base */
+  h2 { font-size: 1.08rem; margin: 0; }
+  .kb-head { align-items: flex-start; flex-wrap: wrap; }
+  .kb-head .sub { margin-top: 4px; }
+  .kb-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .drop { display: block; width: 100%; margin-top: 16px; padding: 22px 16px; text-align: center; font: inherit;
+          color: var(--ink); background: var(--bg); border: 2px dashed var(--line); border-radius: 12px; cursor: pointer; }
+  .drop:hover, .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 2px; border-color: var(--accent); }
+  .drop:disabled { opacity: .55; cursor: not-allowed; }
+  .drop b { display: block; font-size: 1rem; }
+  .drop span { color: var(--muted); font-size: .88rem; }
+  .drop u { color: var(--accent); text-decoration: none; font-weight: 600; }
+  [hidden] { display: none !important; }
+  .sub a { color: var(--accent); font-weight: 600; text-decoration: none; }
+  .sub a:hover, .sub a:focus-visible { text-decoration: underline; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .kb-progress { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: .9rem; color: var(--accent); }
+  .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent);
+             animation: spin .8s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+  .notice.ok { background: var(--ok-soft); color: var(--ok); }
+  .kb-results { list-style: none; margin: 10px 0 0; padding: 0; font-size: .88rem; }
+  .kb-results li { padding: 6px 10px; border-radius: 8px; margin-top: 6px; }
+  .kb-results li.ok { background: var(--ok-soft); color: var(--ok); }
+  .kb-results li.fail { background: var(--rec-soft); color: var(--rec); }
+  .kb-token { display: flex; gap: 8px; margin-top: 12px; }
+  .kb-token input { flex: 1; min-width: 0; font: inherit; padding: 9px 12px; border-radius: 10px;
+                    border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .table-wrap { margin-top: 16px; overflow-x: auto; }
+  table.docs { width: 100%; border-collapse: collapse; font-size: .88rem; }
+  .docs th { text-align: left; font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+             font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .docs td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .docs tr:last-child td { border-bottom: 0; }
+  .docs .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .docs .name { font-weight: 600; word-break: break-word; }
+  .docs .kind { display: block; font-weight: 400; font-size: .76rem; color: var(--muted); }
+  .docs .note { display: block; font-size: .78rem; color: var(--muted); margin-top: 3px; }
+  .docs .act { text-align: right; white-space: nowrap; }
+  .pill { display: inline-block; font-size: .74rem; font-weight: 600; border-radius: 6px; padding: 2px 8px; white-space: nowrap; }
+  .pill.indexed { background: var(--ok-soft); color: var(--ok); }
+  .pill.new { background: var(--accent-soft); color: var(--accent); }
+  .pill.changed, .pill.removed { background: var(--warn-soft); color: var(--warn); }
+  .pill.skipped { background: var(--rec-soft); color: var(--rec); }
+  .link-btn { font: inherit; font-size: .84rem; background: none; border: 0; color: var(--rec); cursor: pointer; padding: 2px 4px; }
+  .link-btn:disabled { opacity: .5; cursor: not-allowed; }
+  .empty-row { color: var(--muted); text-align: center; }
+
   @media (max-width: 560px) {
     .recorder { grid-template-columns: 1fr; justify-items: center; text-align: center; }
     .meter { justify-content: center; }
     header { flex-direction: column; align-items: flex-start; }
+    .docs thead { display: none; }
+    .docs, .docs tbody, .docs tr, .docs td { display: block; width: 100%; }
+    .docs tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+    .docs tr:last-child { border-bottom: 0; }
+    .docs td { border: 0; padding: 2px 0; text-align: left; }
+    .docs .num, .docs .act { text-align: left; }
+    .docs td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); }
   }
 </style>
 </head>
@@ -172,7 +246,7 @@
   <header>
     <div>
       <h1>Voice RAG Assistant</h1>
-      <p class="sub">Ask about the Acme insurance and Kova bank documents. Answers cite their source, or say the documents do not cover it.</p>
+      <p class="sub">Ask about the documents in the <a href="#kb">Knowledge base</a>: the Acme insurance and Kova bank samples, plus any you add. Answers cite their source, or say the documents do not cover it.</p>
     </div>
     <span class="conn" id="conn"><span class="dot" id="connDot"></span><span id="connText">Connecting</span></span>
   </header>
@@ -250,6 +324,40 @@
         <summary>Retrieved passages and their scores</summary>
         <div id="passages"></div>
       </details>
+    </div>
+  </section>
+
+  <section class="panel" id="kb" aria-labelledby="kbTitle">
+    <div class="row-between kb-head">
+      <div>
+        <h2 id="kbTitle">Knowledge base</h2>
+        <p class="sub" id="kbSummary">Loading documents...</p>
+      </div>
+      <div class="kb-actions">
+        <button type="button" class="btn ghost" id="kbRebuild" title="Read every document again and rebuild the search index">Rebuild index</button>
+      </div>
+    </div>
+
+    <button type="button" class="drop" id="drop">
+      <b>Drop PDF, Markdown or text files here</b>
+      <span>or <u>choose files</u>. Up to <span id="kbMaxMb">10</span> MB each. They are added to the index right away.</span>
+    </button>
+    <input type="file" id="kbFiles" class="visually-hidden" multiple accept=".pdf,.md,.markdown,.txt" tabindex="-1" aria-hidden="true">
+
+    <div class="kb-progress" id="kbProgress" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="kbProgressText"></span></div>
+    <div class="notice" id="kbNotice" role="status"></div>
+    <ul class="kb-results" id="kbResults" aria-live="polite"></ul>
+
+    <form class="kb-token" id="kbTokenForm" hidden>
+      <input type="password" id="kbToken" autocomplete="off" placeholder="Admin token" aria-label="Admin token">
+      <button type="submit" class="btn">Save token</button>
+    </form>
+
+    <div class="table-wrap">
+      <table class="docs" aria-describedby="kbSummary">
+        <thead><tr><th scope="col">Document</th><th scope="col">Type</th><th scope="col" class="num">Size</th><th scope="col" class="num">Chunks</th><th scope="col">Status</th><th scope="col" class="act"><span class="visually-hidden">Actions</span></th></tr></thead>
+        <tbody id="kbRows"><tr><td colspan="6" class="empty-row">Loading...</td></tr></tbody>
+      </table>
     </div>
   </section>
 </main>
@@ -605,6 +713,8 @@ async function listMicrophones() {
 /**
  * Function name: play
  * Purpose: Queue one WAV so sentences play in order, each as soon as it arrives.
+ *          If the browser blocks or pauses audio, "ended" never fires; a timer
+ *          then moves the queue on so the page never stays busy for ever.
  * Parameters: arrayBuffer (WAV bytes), remember (true to keep it for Replay).
  * Returns: nothing.
  */
@@ -612,9 +722,12 @@ function play(arrayBuffer, remember = true) {
   if (remember) { lastReply.push(arrayBuffer.slice(0)); $("replay").disabled = false; }
   playQueue = playQueue.then(() => new Promise(async (resolve) => {
     try {
-      const buf = await ctx().decodeAudioData(arrayBuffer.slice(0));
-      const src = ctx().createBufferSource(); src.buffer = buf; src.connect(ctx().destination);
-      src.onended = resolve; src.start();
+      const ac = ctx();
+      if (ac.state === "suspended") ac.resume().catch(() => {});
+      const buf = await ac.decodeAudioData(arrayBuffer.slice(0));
+      const src = ac.createBufferSource(); src.buffer = buf; src.connect(ac.destination);
+      const guard = setTimeout(resolve, buf.duration * 1000 + 1500);
+      src.onended = () => { clearTimeout(guard); resolve(); }; src.start();
     } catch (e) { resolve(); }
   }));
 }
@@ -851,6 +964,331 @@ document.addEventListener("keyup", (e) => {
   if (e.code !== "Space" || e.target.tagName === "INPUT" || e.target.tagName === "BUTTON") return;
   e.preventDefault(); stopRecording();
 });
+
+// ---------------------------------------------------------------- knowledge base
+const STATUS_TEXT = { indexed: "Indexed", new: "Not indexed yet", changed: "Changed", skipped: "Skipped", removed: "Deleted" };
+let kbLimits = { max_document_mb: 10, max_files_per_upload: 20, extensions: [".markdown", ".md", ".pdf", ".txt"] };
+let kbBusy = false, kbPoll = null, kbDocs = [];
+
+/**
+ * Function name: kbToken
+ * Purpose: Read the admin token saved for this browser tab, if any.
+ * Parameters: none.
+ * Returns: the token string, or "" when none is saved.
+ */
+function kbToken() {
+  try { return sessionStorage.getItem("vra-admin-token") || ""; } catch (e) { return ""; }
+}
+
+/**
+ * Function name: kbFetch
+ * Purpose: Call a Knowledge base route with the admin token header, and read the JSON
+ *          body. A 401 answer shows the admin token box.
+ * Parameters: url (route), options (fetch options).
+ * Returns: Promise of { ok, status, body }.
+ */
+async function kbFetch(url, options = {}) {
+  const headers = Object.assign({}, options.headers || {});
+  if (kbToken()) headers["X-Admin-Token"] = kbToken();
+  let res;
+  try { res = await fetch(url, Object.assign({}, options, { headers })); }
+  catch (e) { return { ok: false, status: 0, body: { detail: "The server could not be reached." } }; }
+  let body = {};
+  try { body = await res.json(); } catch (e) { /* empty or non-JSON body */ }
+  if (res.status === 401) $("kbTokenForm").hidden = false;
+  return { ok: res.ok, status: res.status, body };
+}
+
+/**
+ * Function name: kbNotify
+ * Purpose: Show a coloured message in the Knowledge base panel, or hide it.
+ * Parameters: text (string, empty hides it), kind ("ok" | "info" | "warn" | "error").
+ * Returns: nothing.
+ */
+function kbNotify(text, kind = "info") {
+  const n = $("kbNotice");
+  n.textContent = text || "";
+  n.className = "notice" + (text ? ` show ${kind}` : "");
+}
+
+/**
+ * Function name: kbSetBusy
+ * Purpose: Show or hide the progress line and disable or enable every Knowledge base
+ *          control while an upload, delete or rebuild runs.
+ * Parameters: text (progress text, or "" when finished).
+ * Returns: nothing.
+ */
+function kbSetBusy(text) {
+  kbBusy = !!text;
+  $("kbProgress").hidden = !text;
+  $("kbProgressText").textContent = text || "";
+  $("drop").disabled = kbBusy;
+  $("kbRebuild").disabled = kbBusy;
+  document.querySelectorAll("#kbRows .link-btn").forEach(b => { b.disabled = kbBusy; });
+}
+
+/**
+ * Function name: fmtBytes
+ * Purpose: Format a file size for people (bytes, KB or MB).
+ * Parameters: n (size in bytes, or null).
+ * Returns: the size text, or "-" when unknown.
+ */
+function fmtBytes(n) {
+  if (n == null) return "-";
+  if (n < 1024) return `${n} B`;
+  return n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Function name: fmtTime
+ * Purpose: Format an ISO time stamp in the browser's local time.
+ * Parameters: iso (ISO-8601 string, or null).
+ * Returns: the local date and time text, or "" when missing.
+ */
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * Function name: renderDocs
+ * Purpose: Draw the document table, the index summary and the "rebuild needed" message
+ *          from a GET /documents result.
+ * Parameters: data (DocumentsResponse object).
+ * Returns: nothing.
+ */
+function renderDocs(data) {
+  kbDocs = data.documents || [];
+  kbLimits = data.limits || kbLimits;
+  $("kbMaxMb").textContent = kbLimits.max_document_mb;
+  const ix = data.index;
+  $("kbSummary").textContent = ix
+    ? `${ix.files} documents, ${ix.chunks} chunks in the index. Last built ${fmtTime(ix.built_at) || "earlier"}` +
+      (ix.seconds != null ? ` in ${Number(ix.seconds).toFixed(1)} s.` : ".")
+    : "There is no index yet. Add documents, then rebuild the index.";
+  $("kbRows").innerHTML = kbDocs.length ? kbDocs.map(d => {
+    const note = d.note ? `<span class="note">${escapeHtml(d.note)}</span>` : "";
+    const action = d.deletable
+      ? `<button type="button" class="link-btn" data-delete="${escapeHtml(d.name)}" aria-label="Delete ${escapeHtml(d.name)}"${kbBusy ? " disabled" : ""}>Delete</button>`
+      : "";
+    return `<tr><td><span class="name">${escapeHtml(d.name)}</span><span class="kind">${d.kind === "sample" ? "Sample document" : "Uploaded"}</span>${note}</td>` +
+      `<td data-label="Type">${escapeHtml(d.type || "-")}</td>` +
+      `<td class="num" data-label="Size">${fmtBytes(d.bytes)}</td>` +
+      `<td class="num" data-label="Chunks">${d.chunks == null ? "-" : d.chunks}</td>` +
+      `<td><span class="pill ${escapeHtml(d.status)}">${STATUS_TEXT[d.status] || escapeHtml(d.status)}</span></td>` +
+      `<td class="act">${action}</td></tr>`;
+  }).join("") : '<tr><td colspan="6" class="empty-row">No documents yet. Drop a file above to add one.</td></tr>';
+  $("kbRebuild").className = data.needs_rebuild ? "btn" : "btn ghost";
+  if (data.rebuild_running) {
+    if (!kbBusy) kbSetBusy("The index is being rebuilt...");
+    kbWatchRebuild();
+  } else if (data.needs_rebuild && !kbBusy) {
+    kbNotify("Some documents are not in the index yet, or were deleted. Rebuild the index so answers use the current documents.", "warn");
+  }
+}
+
+/**
+ * Function name: loadDocs
+ * Purpose: Fetch GET /documents and draw it.
+ * Parameters: none.
+ * Returns: Promise of the DocumentsResponse, or null when it failed.
+ */
+async function loadDocs() {
+  const r = await kbFetch("/documents");
+  if (!r.ok) {
+    $("kbSummary").textContent = "The document list could not be loaded.";
+    $("kbRows").innerHTML = `<tr><td colspan="6" class="empty-row">${escapeHtml(r.body.detail || "Server error")}</td></tr>`;
+    return null;
+  }
+  renderDocs(r.body);
+  return r.body;
+}
+
+/**
+ * Function name: kbWatchRebuild
+ * Purpose: Poll GET /documents every 2 seconds while a rebuild runs (for example one that
+ *          outlived its request time limit, or one started from another tab), then show
+ *          the result.
+ * Parameters: none.
+ * Returns: nothing.
+ */
+function kbWatchRebuild() {
+  if (kbPoll) return;
+  kbPoll = setInterval(async () => {
+    const r = await kbFetch("/documents");
+    if (r.ok && !r.body.rebuild_running) {
+      clearInterval(kbPoll); kbPoll = null;
+      kbSetBusy("");
+      renderDocs(r.body);
+      if (!r.body.needs_rebuild) kbNotify("The index is up to date.", "ok");
+    }
+  }, 2000);
+}
+
+/**
+ * Function name: rebuildIndex
+ * Purpose: Rebuild the index (POST /ingest) and show the result. Questions keep using
+ *          the old index until the new one is ready.
+ * Parameters: reason (text shown while it runs).
+ * Returns: Promise of true when the rebuild finished.
+ */
+async function rebuildIndex(reason = "Rebuilding the index...") {
+  kbNotify(""); kbSetBusy(`${reason} Questions are answered from the current index until it finishes.`);
+  clog("kb_rebuild");
+  const r = await kbFetch("/ingest", { method: "POST" });
+  if (r.ok) {
+    const m = r.body.manifest || {};
+    const skipped = m.skipped || [];
+    kbSetBusy("");
+    kbNotify(`Index rebuilt: ${Object.keys(m.files || {}).length || (m.sources || []).length} documents, ${m.chunks} chunks in ${Number(m.seconds || 0).toFixed(1)} s.` +
+      (skipped.length ? ` Skipped: ${skipped.map(s => `${s.source} (${s.reason})`).join("; ")}.` : " You can ask about the new content now."),
+      skipped.length ? "warn" : "ok");
+    await loadDocs();
+    return true;
+  }
+  if (r.status === 504 || (r.status === 409 && /being rebuilt/i.test(r.body.detail || ""))) {
+    kbSetBusy("The index is still being rebuilt. This page updates when it finishes.");
+    kbWatchRebuild();
+    return false;
+  }
+  kbSetBusy("");
+  kbNotify(r.status === 401 ? "An admin token is needed to change documents. Enter it below." :
+    `The index could not be rebuilt: ${r.body.detail || `server returned ${r.status}`}. The previous index is still in use.`, "error");
+  await loadDocs();
+  return false;
+}
+
+/**
+ * Function name: kbCheckFile
+ * Purpose: Check a chosen file in the browser before sending it: supported extension,
+ *          not empty, not over the size limit. The server checks everything again.
+ * Parameters: f (File).
+ * Returns: an error message, or "" when the file may be sent.
+ */
+function kbCheckFile(f) {
+  const ext = (f.name.match(/\.[^.]+$/) || [""])[0].toLowerCase();
+  if (!kbLimits.extensions.includes(ext)) return `${ext || "This"} file type is not supported. Upload a PDF, Markdown (.md) or text (.txt) file.`;
+  if (f.size === 0) return "The file is empty.";
+  if (f.size > kbLimits.max_document_mb * 1024 * 1024) return `The file is larger than ${kbLimits.max_document_mb} MB.`;
+  return "";
+}
+
+/**
+ * Function name: kbSend
+ * Purpose: Send files to POST /documents.
+ * Parameters: files (array of File), replace (true to replace files with the same name).
+ * Returns: Promise of { ok, status, body } from kbFetch.
+ */
+function kbSend(files, replace) {
+  const fd = new FormData();
+  files.forEach(f => fd.append("files", f, f.name));
+  fd.append("replace", replace ? "true" : "false");
+  return kbFetch("/documents", { method: "POST", body: fd });
+}
+
+/**
+ * Function name: uploadFiles
+ * Purpose: Upload the chosen or dropped files, ask before replacing files that are already
+ *          uploaded, list the result of each file, then rebuild the index once when at
+ *          least one file was saved.
+ * Parameters: fileList (FileList or array of File).
+ * Returns: Promise that resolves when the upload and rebuild are finished.
+ */
+async function uploadFiles(fileList) {
+  const files = [...fileList];
+  if (!files.length || kbBusy) return;
+  kbNotify(""); $("kbResults").innerHTML = "";
+  clog("kb_upload", { files: files.length });
+  if (files.length > kbLimits.max_files_per_upload) {
+    kbNotify(`Upload at most ${kbLimits.max_files_per_upload} files at a time.`, "warn");
+    return;
+  }
+  const lines = [];
+  const good = [];
+  files.forEach(f => { const err = kbCheckFile(f); err ? lines.push({ ok: false, name: f.name, message: err }) : good.push(f); });
+  let saved = 0;
+  if (good.length) {
+    kbSetBusy(`Checking and saving ${good.length} file${good.length > 1 ? "s" : ""}...`);
+    let r = await kbSend(good, false);
+    let results = r.ok ? r.body.results : null;
+    if (results) {
+      const dupes = results.filter(x => x.code === "exists").map(x => x.name);
+      if (dupes.length) {
+        kbSetBusy("");
+        const yes = window.confirm(`${dupes.join(", ")} ${dupes.length > 1 ? "are" : "is"} already uploaded. Replace ${dupes.length > 1 ? "them" : "it"} with the new version?`);
+        if (yes) {
+          kbSetBusy("Replacing files...");
+          // Results come back in the order the files were sent; the server may have cleaned a name.
+          const again = await kbSend(good.filter((f, i) => results[i] && results[i].code === "exists"), true);
+          const replaced = again.ok ? again.body.results : [];
+          results = results.filter(x => x.code !== "exists").concat(replaced);
+          if (!again.ok) lines.push({ ok: false, name: dupes.join(", "), message: again.body.detail || `server returned ${again.status}` });
+        } else {
+          results = results.map(x => x.code === "exists" ? Object.assign({}, x, { message: "Kept the uploaded version." }) : x);
+        }
+      }
+      results.forEach(x => {
+        if (x.ok) saved++;
+        lines.push({ ok: x.ok, name: x.name, message: x.ok ? `${x.replaced ? "Replaced" : "Saved"}: ${x.chunks} chunk${x.chunks === 1 ? "" : "s"}${x.pages ? `, ${x.pages} page${x.pages === 1 ? "" : "s"}` : ""}.` : x.message });
+      });
+    } else {
+      lines.push({ ok: false, name: good.map(f => f.name).join(", "),
+        message: r.status === 401 ? "An admin token is needed to add documents. Enter it below." : (r.body.detail || `server returned ${r.status}`) });
+    }
+    kbSetBusy("");
+  }
+  $("kbResults").innerHTML = lines.map(l =>
+    `<li class="${l.ok ? "ok" : "fail"}"><b>${escapeHtml(l.name)}</b>: ${escapeHtml(l.message)}</li>`).join("");
+  if (saved) await rebuildIndex(`Adding ${saved} document${saved > 1 ? "s" : ""} to the index...`);
+  else await loadDocs();
+}
+
+/**
+ * Function name: deleteDoc
+ * Purpose: Ask for confirmation, delete one uploaded document, then rebuild the index so
+ *          answers stop using it.
+ * Parameters: name (file name).
+ * Returns: Promise that resolves when the delete and rebuild are finished.
+ */
+async function deleteDoc(name) {
+  if (kbBusy || !window.confirm(`Delete ${name}? Answers will stop using it after the index is rebuilt, which starts right away.`)) return;
+  kbNotify(""); $("kbResults").innerHTML = "";
+  clog("kb_delete");
+  kbSetBusy(`Deleting ${name}...`);
+  const r = await kbFetch(`/documents/${encodeURIComponent(name)}`, { method: "DELETE" });
+  kbSetBusy("");
+  if (!r.ok) {
+    kbNotify(r.status === 401 ? "An admin token is needed to delete documents. Enter it below." :
+      `${name} could not be deleted: ${r.body.detail || `server returned ${r.status}`}`, "error");
+    await loadDocs();
+    return;
+  }
+  const others = kbDocs.filter(d => d.name !== name && d.status !== "removed");
+  if (!others.length) {
+    kbNotify(`${name} was deleted. There are no documents left to index, so the current index stays in use until you add one.`, "warn");
+    await loadDocs();
+    return;
+  }
+  await rebuildIndex(`Removing ${name} from the index...`);
+}
+
+$("drop").addEventListener("click", () => { if (!kbBusy) $("kbFiles").click(); });
+$("kbFiles").addEventListener("change", (e) => { const fs = [...e.target.files]; e.target.value = ""; uploadFiles(fs); });
+["dragenter", "dragover"].forEach(t => $("drop").addEventListener(t, (e) => { e.preventDefault(); if (!kbBusy) $("drop").classList.add("over"); }));
+["dragleave", "drop"].forEach(t => $("drop").addEventListener(t, () => $("drop").classList.remove("over")));
+$("drop").addEventListener("drop", (e) => { e.preventDefault(); if (!kbBusy && e.dataTransfer) uploadFiles(e.dataTransfer.files); });
+// A file dropped anywhere else must not make the browser leave the page to open it.
+["dragover", "drop"].forEach(t => window.addEventListener(t, (e) => { if (!$("drop").contains(e.target)) e.preventDefault(); }));
+$("kbRebuild").addEventListener("click", () => { if (!kbBusy) rebuildIndex(); });
+$("kbRows").addEventListener("click", (e) => { const b = e.target.closest("[data-delete]"); if (b) deleteDoc(b.dataset.delete); });
+$("kbTokenForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  try { sessionStorage.setItem("vra-admin-token", $("kbToken").value.trim()); } catch (err) { /* storage may be blocked */ }
+  $("kbToken").value = ""; $("kbTokenForm").hidden = true;
+  kbNotify("Token saved for this tab. Try again.", "info");
+});
+loadDocs();
 
 socket().catch(() => setConn("off"));
 </script>

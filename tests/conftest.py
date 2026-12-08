@@ -28,26 +28,54 @@ Libraries used:
 Created by: Srikar Gupta
 Created date: 2026-11-18
 Updated by: Srikar Gupta
-Updated date: 2026-11-26
+Updated date: 2026-12-08
 
 Change log:
     2026-11-18  Srikar Gupta  First version.
     2026-11-26  Srikar Gupta  File header and function comments in the standard format.
+    2026-12-08  Srikar Gupta  Settings fixture: uploads folder, no committed starting index.
+                              Test clients connect from 127.0.0.1 (this computer) unless a
+                              test gives another address.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
 
 import numpy as np
 import pytest
+from starlette.testclient import TestClient
 
 from common.types import Chunk
 from configs import Settings
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+# Starlette's test client reports the client address "testclient", which the document
+# guard treats as another machine. Tests act as a user on the server's own computer unless
+# they pass client=(...) themselves.
+_real_client_init = TestClient.__init__
+
+
+@functools.wraps(_real_client_init)
+def _local_client_init(self, *args, client=("127.0.0.1", 50000), **kwargs):
+    """
+    Function name: _local_client_init
+    Purpose: Create a test client whose requests come from 127.0.0.1 by default.
+    Parameters:
+        args (tuple): positional arguments of TestClient
+        client (tuple[str, int]): client address and port
+        kwargs (dict): other keyword arguments of TestClient
+    Returns:
+        None
+    """
+    _real_client_init(self, *args, client=client, **kwargs)
+
+
+TestClient.__init__ = _local_client_init
 
 _WORD = re.compile(r"[a-z0-9]+")
 
@@ -236,7 +264,9 @@ def settings(tmp_path) -> Settings:
         _env_file=None,
         paths={
             "index_dir": str(tmp_path / "index"),
+            "seed_index_dir": None,
             "docs_dir": str(tmp_path / "docs"),
+            "uploads_dir": str(tmp_path / "uploads"),
             "models_dir": str(tmp_path / "models"),
         },
         vector_store={"backend": "faiss"},
